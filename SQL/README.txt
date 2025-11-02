@@ -1,0 +1,2 @@
+Kiểm định t-test cho điểm 8.5 với hướng một phía (Tail='right') cho ra h = 0, nghĩa là không bác bỏ giả thuyết H0 (không có bằng chứng cho thấy điểm trung bình lớn hơn 8.5).
+Kiểm định t-test cho điểm 6.5 cũng với hướng một phía cho ra h = 1, nghĩa là bác bỏ H0 (có bằng chứng cho thấy điểm trung bình lớn hơn 6.5).

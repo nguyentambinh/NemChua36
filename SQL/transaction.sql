@@ -1,0 +1,173 @@
+﻿--Giao dịch giữa hai nhân viên muốn đổi dự án cho nhau với điều kiện lương cơ bản không chênh lệch quá 30000,
+--hai người phải tham gia dự án cùng loại, trung bình đánh giá phải trên 6 và 
+--trung bình tổng ca của hai người trong năm cùng với năm kết thúc dự án phải lớn hơn 7 và
+--bắt buộc trong thời gian đó phải có làm ngày chủ nhật
+BEGIN TRANSACTION;
+
+DECLARE @MANV1 VARCHAR(10) = 'QUY85167TC';
+DECLARE @MANV2 VARCHAR(10) = 'THH75049XY'; 
+DECLARE @LUONG1 MONEY;
+DECLARE @LUONG2 MONEY;
+DECLARE @LOAI_HD1 VARCHAR(4);
+DECLARE @LOAI_HD2 VARCHAR(4);
+DECLARE @NGAYKT1 DATE;
+DECLARE @NGAYKT2 DATE;
+DECLARE @DANHGIA1 FLOAT;
+DECLARE @DANHGIA2 FLOAT;
+DECLARE @TONGCA1 FLOAT;
+DECLARE @TONGCA2 FLOAT;
+DECLARE @CHUNHAT1 INT;
+DECLARE @CHUNHAT2 INT;
+SELECT @LUONG1 = LUONGCOBAN FROM LUONG WHERE MANV = @MANV1;
+SELECT @LUONG2 = LUONGCOBAN FROM LUONG WHERE MANV = @MANV2;
+SELECT @LOAI_HD1 = HD1.LOAI, @NGAYKT1 = HD1.NGAYKT_DUTINH
+FROM DUANTHEOHOPDONG DT1, HOPDONG HD1
+WHERE DT1.MANV = @MANV1 AND DT1.MAHD = HD1.MAHD;
+SELECT @LOAI_HD2 = HD2.LOAI, @NGAYKT2 = HD2.NGAYKT_DUTINH
+FROM DUANTHEOHOPDONG DT2, HOPDONG HD2
+WHERE DT2.MANV = @MANV2 AND DT2.MAHD = HD2.MAHD;
+SELECT @DANHGIA1 = TRUNGBINH FROM DANHGIATOANCUC WHERE MANV = @MANV1;
+SELECT @DANHGIA2 = TRUNGBINH FROM DANHGIATOANCUC WHERE MANV = @MANV2;
+SELECT @TONGCA1 = SUM(TONGCA)
+FROM CHAMCONG
+WHERE MANV = @MANV1
+AND YEAR(NGAYCC) = YEAR(@NGAYKT1);
+SELECT @TONGCA2 = SUM(TONGCA)
+FROM CHAMCONG
+WHERE MANV = @MANV2
+AND YEAR(NGAYCC) = YEAR(@NGAYKT2);
+
+SELECT @CHUNHAT1 = COUNT(*)
+FROM LICHLAMVIEC
+WHERE MANV = @MANV1
+AND CHUNHAT = 2
+AND YEAR(NGAYLAMVIEC) = YEAR(@NGAYKT1);
+
+SELECT @CHUNHAT2 = COUNT(*)
+FROM LICHLAMVIEC
+WHERE MANV = @MANV2
+AND CHUNHAT = 2
+AND YEAR(NGAYLAMVIEC) = YEAR(@NGAYKT2);
+DECLARE @AVG_TONGCA FLOAT = (@TONGCA1 + @TONGCA2) / 2;
+DECLARE @AVG_TRUNGBINH FLOAT = (@DANHGIA1 + @DANHGIA2) / 2;
+
+IF ABS(@LUONG1 - @LUONG2) <= 30000 
+   AND @LOAI_HD1 = @LOAI_HD2
+   AND YEAR(@NGAYKT1) = YEAR(@NGAYKT2)
+   AND @AVG_TRUNGBINH > 6 
+   AND @AVG_TONGCA > 7 
+   AND @CHUNHAT1 >= 1 
+   AND @CHUNHAT2 >= 1
+BEGIN
+    UPDATE DUANTHEOHOPDONG
+    SET MANV = CASE WHEN MANV = @MANV1 THEN @MANV2 ELSE @MANV1 END
+    WHERE MANV IN (@MANV1, @MANV2);
+
+    PRINT N'Đã hoán đổi MANV thành công trong bảng DUANTHEOHOPDONG';
+    COMMIT TRANSACTION;
+END
+ELSE
+BEGIN
+    PRINT N'Các điều kiện không thỏa mãn, transaction bị rollback';
+    ROLLBACK TRANSACTION;
+END;
+--Đình chỉ(Xóa tất cả thông tin của người đó ở các bảng liên quan tới tiền bạc, công việc) những nhân viên có năm trong dự án nhưng trong ngaycc 
+--lại không có ngày nào trong khoảng từ ngaybd đến ngaykt của dự án đó 
+-- tuy nhiên nếu trong năm hiện tại getdate() nhân viên đó đã tham gia từ 2 dự án trở lên thì được miễn sa thải
+BEGIN TRY
+    BEGIN TRANSACTION;
+    DECLARE @Ngayht INT = YEAR(GETDATE());
+
+    CREATE TABLE #NHANVIEN_CAN_THAI (
+        MANV VARCHAR(10)
+    );
+
+    INSERT INTO #NHANVIEN_CAN_THAI (MANV)
+    SELECT DISTINCT DTHD.MANV
+    FROM DUANTHEOHOPDONG DTHD
+    JOIN HOPDONG HD ON DTHD.MAHD = HD.MAHD
+    LEFT JOIN CHAMCONG CC ON DTHD.MANV = CC.MANV AND CC.NGAYCC BETWEEN HD.NGAYBD AND HD.NGAYKT_DUTINH
+    WHERE CC.MANV IS NULL 
+    AND DTHD.MANV NOT IN (
+        -- Loại trừ những nhân viên đã tham gia từ 2 dự án trở lên trong năm hiện tại
+        SELECT DTHD.MANV
+        FROM DUANTHEOHOPDONG DTHD
+        JOIN HOPDONG HD ON DTHD.MAHD = HD.MAHD
+        WHERE YEAR(HD.NGAYBD) = @Ngayht
+        GROUP BY DTHD.MANV
+        HAVING COUNT(DISTINCT DTHD.MADA) >= 2
+    );
+	DELETE FROM DSTHUONGPHAT WHERE MANV IN (SELECT MANV FROM #NHANVIEN_CAN_THAI);
+	DELETE FROM LICHLAMVIEC WHERE MANV IN (SELECT MANV FROM #NHANVIEN_CAN_THAI); 
+    DELETE FROM CHAMCONG WHERE MANV IN (SELECT MANV FROM #NHANVIEN_CAN_THAI);
+    DELETE FROM DUANTHEOHOPDONG WHERE MANV IN (SELECT MANV FROM #NHANVIEN_CAN_THAI);
+    DELETE FROM LUONG WHERE MANV IN (SELECT MANV FROM #NHANVIEN_CAN_THAI);
+
+    COMMIT TRANSACTION;
+    PRINT N'Nhân viên đã bị sa thải thành công!';
+
+END TRY
+BEGIN CATCH
+    -- Xử lý lỗi, rollback transaction
+    ROLLBACK TRANSACTION;
+    PRINT N'Có lỗi xảy ra trong quá trình sa thải: ' + ERROR_MESSAGE();
+END CATCH;
+DROP TABLE IF EXISTS #NHANVIEN_CAN_THAI;
+
+
+
+--Cập nhật loại khách hàng cho 3 khách hàng hàng đầu (LOAIKH được cập nhật thành 'VP') 
+--có tổng giá trị dịch vụ sử dụng trong 3 năm gần đây lớn hơn 50 triệu đồng.
+--Địa chỉ của khách hàng phải trùng với tên tỉnh trong bảng DTTHEOKV. 
+--Chỉ cập nhật khách hàng nào có ít nhất 5 giao dịch dịch vụ đã sử dụng và loại dịch vụ phải bắt đầu bằng "bảo" hoặc "dịch vụ". 
+--Nếu khách hàng đã có loại khách hàng là 'DN', thì không được cập nhật. 
+BEGIN TRANSACTION;
+
+BEGIN TRY
+    DECLARE @MAKH VARCHAR(8);
+    DECLARE @GIACATONG MONEY;
+    DECLARE CustomerCursor CURSOR FOR
+    SELECT KH.MAKH, SUM(DV.GIACATONG) AS TONG_GIACATONG
+    FROM KHACHHANG KH, DTDICHVU DV, DTTHEOKV KV
+    WHERE (DV.LHDICHVU LIKE 'bảo%' OR DV.LHDICHVU LIKE 'dịch vụ%') 
+    AND KH.MAKH = DV.MAKH AND DV.MAKV = KV.MAKV
+    AND KH.DIACHI = KV.TENTINH 
+    AND DV.NGAYSDDV >= DATEADD(YEAR, -3, GETDATE()) 
+	AND KH.LOAIKH <> 'DN'  
+    GROUP BY KH.MAKH
+    HAVING COUNT(DV.MAKV) >= 5  
+    AND SUM(DV.GIACATONG) > 50000000  
+  
+    ORDER BY SUM(DV.GIACATONG) DESC; 
+
+    OPEN CustomerCursor;
+    FETCH NEXT FROM CustomerCursor INTO @MAKH, @GIACATONG;
+	IF @@FETCH_STATUS <> 0 PRINT N'KHÔNG CÓ KHÁCH HÀNG THỎA MÃN'
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        BEGIN TRY
+            UPDATE KHACHHANG
+            SET LOAIKH = 'VP'
+            WHERE MAKH = @MAKH;
+			PRINT N'KHÁCH HÀNG ĐÃ ĐƯỢC CẬP NHẬT LÊN VP'
+            FETCH NEXT FROM CustomerCursor INTO @MAKH, @GIACATONG;
+        END TRY
+        BEGIN CATCH
+            PRINT ERROR_MESSAGE();
+            BREAK;
+        END CATCH;
+    END
+
+    CLOSE CustomerCursor;
+    DEALLOCATE CustomerCursor;
+
+    COMMIT TRANSACTION; 
+END TRY
+BEGIN CATCH
+    ROLLBACK TRANSACTION; 
+    PRINT ERROR_MESSAGE();
+END CATCH;
+
+
+
+SELECT * FROM KHACHHANG
